@@ -1,5 +1,5 @@
 ---
-description: "The model-facing read, read_image, write, and edit tools for users and maintainers composing or debugging filesystem access for agents."
+description: "The model-facing read, read_image, read_video, read_audio, write, and edit tools for users and maintainers composing or debugging filesystem access for agents."
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-Use `dsh-tool-fs` to let a model read UTF-8 files with line numbers, read supported images, create or atomically replace files, apply targeted literal edits, and apply multi-file patches. Results are capped, and failures provide stable error codes and recovery instructions. Add `dsh-fs-observation-policy` when writes and edits must follow a successful read; without it, mutations remain atomic but are unconditional. Image reads require durable attachment storage and an image-capable routed model. Choose the sibling discovery package for glob or grep searches.
+Use `dsh-tool-fs` to let a model read UTF-8 files with line numbers, read supported images, sample video frames, read audio metadata and transcripts, create or atomically replace files, apply targeted literal edits, and apply multi-file patches. Results are capped, and failures provide stable error codes and recovery instructions. Add `dsh-fs-observation-policy` when writes and edits must follow a successful read; without it, mutations remain atomic but are unconditional. Image and video-frame reads require durable attachment storage and an image-capable routed model; the media tools additionally need a mounted subprocess runtime and system ffmpeg/ffprobe. Choose the sibling discovery package for glob or grep searches.
 
 ## Table of Contents
 
@@ -27,11 +27,11 @@ Use `dsh-tool-fs` to let a model read UTF-8 files with line numbers, read suppor
 
 Relative paths use the Session's current working directory. A directory change affects subsequent reads and mutations without changing sandbox permission roots. Successful results return the canonical absolute path from `fs.processPath`, and root result metadata retains that operation-time path for replay and navigation.
 
-Mount the tools after a `ctx.fs` backend and, for read-before-write/edit behavior, the policy plugin. The model then gets line-numbered reads, atomic writes and edits, and — with an attachment store mounted — image reads; every result is capped, and failures carry stable codes with recovery instructions.
+Mount the tools after a `ctx.fs` backend and, for read-before-write/edit behavior, the policy plugin. The model then gets line-numbered reads, atomic writes and edits, and — with an attachment store and a subprocess runtime mounted — image, video, and audio reads; every result is capped, and failures carry stable codes with recovery instructions.
 
 ### Minimal composition
 
-A backend, the policy plugin, then the tools; the attachment store is optional and enables `read_image`.
+A backend, the policy plugin, then the tools; the attachment store is optional and enables `read_image` and `read_video`, and a subprocess runtime (such as `@deepseek-ai/dsh-subprocess-local`) enables `read_video` and `read_audio`.
 
 ```yaml
 - name: '@deepseek-ai/dsh-fs-local'
@@ -39,7 +39,7 @@ A backend, the policy plugin, then the tools; the attachment store is optional a
 - name: '@deepseek-ai/dsh-tool-fs'
 ```
 
-The policy plugin is optional: without it the tools run against the bare provider (unconditional write, overwrite, edit, and patch with no observed state), which is how the shipped compositions run — [`dsh-base`](../../bundle/base/cordis.patch.yml) lists the `fs-observation-policy` row `disabled: true`; set it to `false` to require prior reads and reject stale versions for every mutating tool. `read_image` registers only while a durable `ctx.attachments` service is mounted; execution additionally refuses on a route whose exact model does not declare image input, so a text route's durable history stays free of image blocks.
+The policy plugin is optional: without it the tools run against the bare provider (unconditional write, overwrite, edit, and patch with no observed state), which is how the shipped compositions run — [`dsh-base`](../../bundle/base/cordis.patch.yml) lists the `fs-observation-policy` row `disabled: true`; set it to `false` to require prior reads and reject stale versions for every mutating tool. `read_image` registers only while a durable `ctx.attachments` service is mounted; execution additionally refuses on a route whose exact model does not declare image input, so a text route's durable history stays free of image blocks. `read_video` registers while both `ctx.attachments` and `ctx.subprocess` are mounted and refuses the same route; `read_audio` registers while `ctx.subprocess` is mounted and needs no image route. Both media tools shell out to system ffmpeg/ffprobe at execution time, so their schemas are present even where those binaries are absent.
 
 ### The tools
 
@@ -47,6 +47,8 @@ The policy plugin is optional: without it the tools run against the bare provide
 |---|---|---|
 | `read` | `file_path`, `offset?`, `limit?` | Line-numbered UTF-8 content with a pagination footer; `offset` is 1-based and `limit` defaults to and caps at the configured `readLimit` |
 | `read_image` | `file_path` | Reads and persists a PNG/JPEG/WebP/GIF source; an extension-less path (normalized attachment object paths included) is identified from its file signature; normalization can downscale it before the next model request, so the model need not create a thumbnail first |
+| `read_video` | `file_path`, `frames?`, `timestamps?` | Probes the container with ffprobe and attaches frames as PNG images: `frames` spreads evenly across the duration (default and cap `videoFrames`/`videoMaxFrames`), `timestamps` overrides it with per-entry seconds clamped below end-of-stream; each frame becomes a durable attachment named `<file> frame <n>.png` |
+| `read_audio` | `file_path` | Probes the container with ffprobe and reports duration, format, codec, sample rate, and channels; adds the transcript when the deployment configures `audioTranscribeCommand` |
 | `write` | `file_path`, `content` | Creates or fully replaces a file; with the policy plugin, overwriting requires a prior `read` at the unchanged version, creating does not |
 | `edit` | `file_path`, `old_string`, `new_string`, `replace_all?` | Literal replacement requiring a unique match unless `replace_all` is true; with the policy plugin, requires a prior `read` and an unchanged file |
 | `apply_patch` | `input`, sandbox escalation fields when available | Add/update/delete/move with whole-patch admission and known partial effects |
@@ -55,12 +57,14 @@ Field names are snake_case to match Claude Code and existing harness tool schema
 
 ### Configuration
 
-All keys are optional. The `read`, `readImage`, `write`, and `edit` switches default to `true`; set a switch to `false` to omit that tool and its guidance. `applyPatch` defaults to the resolved `edit` value, so a row that keeps `edit` also offers `apply_patch`; set `applyPatch: false` to drop it beside `edit`, or `applyPatch: true` to keep it without `edit`. All five tools may be disabled. Enabling `readImage` still requires an attachment store and an image-capable model. Read caps remain validated when `read` is disabled.
+All keys are optional. The `read`, `readImage`, `readVideo`, `readAudio`, `write`, and `edit` switches default to `true`; set a switch to `false` to omit that tool and its guidance. `applyPatch` defaults to the resolved `edit` value, so a row that keeps `edit` also offers `apply_patch`; set `applyPatch: false` to drop it beside `edit`, or `applyPatch: true` to keep it without `edit`. All seven tools may be disabled. Enabling `readImage` or `readVideo` still requires an attachment store; `read_video` execution additionally requires an image-capable model, and the media tools require a mounted subprocess runtime and system ffmpeg/ffprobe. Read caps and media budgets remain validated when their tools are disabled.
 
 | Key | Default | Meaning |
 |---|---|---|
 | `read` | `true` | Register `read` and its guidance |
 | `readImage` | `true` | Register `read_image` while an attachment store is mounted |
+| `readVideo` | `true` | Register `read_video` while an attachment store and a subprocess runtime are mounted |
+| `readAudio` | `true` | Register `read_audio` while a subprocess runtime is mounted |
 | `write` | `true` | Register `write` and its guidance |
 | `edit` | `true` | Register `edit` and its guidance |
 | `applyPatch` | value of `edit` | Register `apply_patch` and its guidance |
@@ -68,6 +72,19 @@ All keys are optional. The `read`, `readImage`, `write`, and `edit` switches def
 | `readMaxLineLength` | `2000` | Characters kept per line before truncation |
 | `readMaxBytes` | `51200` | Byte cap on one `read` call's selected lines; overflow ends the window with a capped footer |
 | `readStreamMinSize` | `10485760` | Files at or above this size (or of unknown size) stream instead of loading whole into memory |
+| `ffmpegPath` | `ffmpeg` | Absolute path or PATH name of the ffmpeg executable used for frame extraction |
+| `ffprobePath` | `ffprobe` | Absolute path or PATH name of the ffprobe executable used for media probing |
+| `videoFrames` | `3` | Frames `read_video` extracts when the call gives neither `frames` nor `timestamps` |
+| `videoMaxFrames` | `8` | Largest accepted `frames` value or `timestamps` count |
+| `videoFrameMaxEdge` | `768` | Longest edge of an extracted frame image; frames are never upscaled |
+| `videoFrameMaxBytes` | `4194304` | Maximum bytes retained for one extracted frame PNG |
+| `audioTranscribeCommand` | unset | Absolute path or PATH name of the audio transcriber; unset returns metadata only |
+| `audioTranscribeArgs` | `["{input}"]` | Transcriber arguments; each `{input}` occurrence is replaced by the audio path |
+| `audioTranscriptMaxBytes` | `262144` | Maximum transcript bytes retained from the transcriber's stdout |
+| `mediaProbeMaxBytes` | `1048576` | Maximum bytes retained for one ffprobe JSON document |
+| `mediaStderrMaxBytes` | `65536` | Maximum bytes retained for one media subprocess's stderr |
+| `mediaTimeoutMs` | `60000` | Wall-clock budget for one media subprocess run |
+| `mediaGraceMs` | `3000` | Time allowed for a media subprocess to exit after termination |
 
 The generated [configuration catalog](../../../docs/config-catalog.md#deepseek-aidsh-tool-fs) is the exhaustive source for every accepted field and its JSDoc.
 
@@ -75,13 +92,13 @@ With `fs-observation-policy` mounted and `read` disabled, `write` can still crea
 
 ### Policy and sandbox behavior
 
-Path authorization for `read` and `read_image` belongs entirely to `ctx.fs`; media-type declarations and file signatures only decide whether `read_image` accepts the bytes returned by that backend.
+Path authorization for `read`, `read_image`, `read_video`, and `read_audio` belongs entirely to `ctx.fs`; media-type declarations and file signatures only decide whether `read_image` accepts the bytes returned by that backend, and the media tools accept whatever ffprobe decodes.
 
 With the policy plugin mounted, `write` and `edit` obtain their guard from the `fs/*` intent slots, so an unread target or a stale observation fails with `FS_NOT_OBSERVED` or `FS_STALE_VERSION` and a recovery instruction. Under a confining backend (`fs-sandbox`), `write`/`edit` additionally advertise `sandbox_permissions` and `justification`; a denied mutation returns the `[sandbox: file access denied under <mode> mode]` marker with the same-turn escalation hint, and an approved retry may stamp a strictly wider mode for that one call. When `sandbox_permissions` is omitted or repeats the call's effective mode, `justification` may be omitted, empty, or whitespace-only; no approval is requested. A different mode still requires a non-empty reason, and widening requires approval. A weaker mode is a no-op: the sandbox never narrows a call, so the mutation runs at the effective mode without approval. A non-empty reason without a mode is rejected. These exceptions do not bypass observation checks or filesystem denials. The justification asks the model to use the language of the current user request.
 
 ### Tool hosts
 
-`read`, `read_image`, `write`, `edit`, and `apply_patch` declare `host: 'bound'`. When a host style binds one of their calls to a non-local exec host, the tool performs every file operation on that exec host through the optional `ctx.execHosts` service (`@deepseek-ai/dsh-exec-host`, a development dependency this package imports only for types, so installing the package never installs it), with relative paths resolved against the directory the call's target names, else the exec host's default directory; `ctx.fs` and the Session directory are not used. The operations are [`ExecHostFiles`](../fs-exec-host/README.md) from `@deepseek-ai/dsh-fs-exec-host`: each runs, where the file lives, the same function `LocalFileSystem` runs locally, so resolution, version tokens, atomic publication, literal edits, CRLF preservation, binary and UTF-8 checks, and `FsError` codes are identical; `apply_patch` applies hunks in this process between a load and a store guarded by the loaded version. Target keys are the exec-host handle and the remote realpath separated by NUL, so the `fs/*` observation and intent events, which still run in this process, never let an observation on one exec host authorize a mutation on another; results report the remote realpath. Confinement travels with each mutation, as on the local path: a mutating tool passes the policy `ctx.sandboxPolicy` resolves for the Session as the mutation's `sandboxPolicy`, mapped onto that machine's own workspace root (the target's directory, else the exec host's default directory), and the exec host enforces it against its own paths before any file effect. `read` and `read_image` pass none, because no mode restricts reading. Like the local path, it resolves no mode when the mounted `ctx.fs` advertises no confinement, and none when no `sandboxPolicy` service is mounted. The mutating tools escalate as a local call does: `sandbox_permissions` and `justification` ask through `ctx.approval` on this host before the call runs there, the prompt names the exec host and the directory the call runs in, and only that call's runs carry the granted mode. A denial there reports the same `[sandbox: …]` marker and escalation hint as a local one. A failure of the exec host itself (unreachable, lost connection) is `FS_IO_ERROR`, cancellation `FS_ABORTED`; without the `execHosts` service a non-local call fails with `HOST_UNAVAILABLE`.
+`read`, `read_image`, `read_video`, `read_audio`, `write`, `edit`, and `apply_patch` declare `host: 'bound'`. When a host style binds one of their calls to a non-local exec host, the tool performs every file operation on that exec host through the optional `ctx.execHosts` service (`@deepseek-ai/dsh-exec-host`, a development dependency this package imports only for types, so installing the package never installs it), with relative paths resolved against the directory the call's target names, else the exec host's default directory; `ctx.fs` and the Session directory are not used. The operations are [`ExecHostFiles`](../fs-exec-host/README.md) from `@deepseek-ai/dsh-fs-exec-host`: each runs, where the file lives, the same function `LocalFileSystem` runs locally, so resolution, version tokens, atomic publication, literal edits, CRLF preservation, binary and UTF-8 checks, and `FsError` codes are identical; `apply_patch` applies hunks in this process between a load and a store guarded by the loaded version. Target keys are the exec-host handle and the remote realpath separated by NUL, so the `fs/*` observation and intent events, which still run in this process, never let an observation on one exec host authorize a mutation on another; results report the remote realpath. Confinement travels with each mutation, as on the local path: a mutating tool passes the policy `ctx.sandboxPolicy` resolves for the Session as the mutation's `sandboxPolicy`, mapped onto that machine's own workspace root (the target's directory, else the exec host's default directory), and the exec host enforces it against its own paths before any file effect. `read` and `read_image` pass none, because no mode restricts reading. Like the local path, it resolves no mode when the mounted `ctx.fs` advertises no confinement, and none when no `sandboxPolicy` service is mounted. The mutating tools escalate as a local call does: `sandbox_permissions` and `justification` ask through `ctx.approval` on this host before the call runs there, the prompt names the exec host and the directory the call runs in, and only that call's runs carry the granted mode. A denial there reports the same `[sandbox: …]` marker and escalation hint as a local one. A failure of the exec host itself (unreachable, lost connection) is `FS_IO_ERROR`, cancellation `FS_ABORTED`; without the `execHosts` service a non-local call fails with `HOST_UNAVAILABLE`. The media tools spawn ffmpeg/ffprobe and the configured transcriber through `ctx.subprocess` on the Session's machine regardless of the call's host, so a non-local exec host's file path cannot be probed or extracted; see [Known Limitations](#known-limitations-and-deferred-work).
 
 ### Failures and recovery
 
@@ -89,7 +106,9 @@ For `apply_patch`, syntax and preflight refusals throw with `isError: true` befo
 
 `read_image` refusals it makes before storing the image throw `ImageInputError extends HarnessError` with an `ImageInputErrorCode`: `MODEL_DOES_NOT_SUPPORT_IMAGES` (switch to an image-capable model) or `IMAGE_UNSUPPORTED_FORMAT` (the extension, file signature, or deployment media types exclude the format; convert the file). Refusals from the attachment store keep their `AttachmentError` `name` and `code`, such as `INVALID_IMAGE`, `IMAGE_TYPE_MISMATCH`, or `IMAGE_DIMENSION_TOO_LARGE`; for codes with a known remedy, the message names the file and the next step, and the store error is the `cause`. An empty `file_path` throws `ToolArgsError` (`INVALID_ARGS`); a missing attachment service or an unresolvable model route throws `ToolContextUnavailableError` (`TOOL_CONTEXT_UNAVAILABLE`); filesystem failures keep their `FsError` codes; any other store failure, such as an `AbortError`, another `HarnessError`, or a defect, passes through unchanged.
 
-Failures are normalized as `Error: <message>` with a structured code preserved for callers. Stable messages include the `ToolArgsError` (`INVALID_ARGS`) messages `invalid arguments: file_path must be a non-empty string` and `invalid arguments: limit must be less than or equal to <max>`, `cannot read "<path>": not found`, `cannot read "<path>": not a regular file`, and the image-route refusal `cannot read "<path>" as an image: model "<model>" does not declare image input; switch to an image-capable model to read images`. `FS_NOT_OBSERVED` is normalized to `cannot modify "<path>": file has not been read — read the file, then retry`, independent of whether the policy or provider rejected the operation; `FS_STALE_VERSION` retains the provider's reason and appends `— re-read the file, then retry`. After the reread confirms absence, `edit` reports `FS_NOT_FOUND` instead of repeating a stale remedy, while `write` uses guarded creation.
+`read_video` and `read_audio` refusals they make themselves throw `MediaError extends HarnessError` with a closed `MediaErrorCode`: `MEDIA_TOOL_MISSING` (install the tool or point the deployment's `ffmpegPath`/`ffprobePath`/`audioTranscribeCommand` at it), `MEDIA_TIMEOUT` (shorten the input or raise `mediaTimeoutMs`), `VIDEO_UNSUPPORTED_FORMAT` and `AUDIO_UNSUPPORTED_FORMAT` (convert the file; each names the sibling tool when the stream belongs to it), `VIDEO_EXTRACT_FAILED` (corrupt video or a timestamp outside its range), and `AUDIO_TRANSCRIBE_FAILED` (check the deployment's transcription setup). A frame save that the attachment store refuses keeps its `AttachmentError` code with the sharpened `read_image` remedy where one exists; filesystem failures keep their `FsError` codes, and an empty `file_path` throws `ToolArgsError` (`INVALID_ARGS`).
+
+Failures are normalized as `Error: <message>` with a structured code preserved for callers. Stable messages include the `ToolArgsError` (`INVALID_ARGS`) messages `invalid arguments: file_path must be a non-empty string` and `invalid arguments: limit must be less than or equal to <max>`, `cannot read "<path>": not found`, `cannot read "<path>": not a regular file`, and the image-route refusal `cannot read "<path>" as an image: model "<model>" does not declare image input; switch to an image-capable model to read images`. `FS_NOT_OBSERVED` is normalized to `cannot modify "<path>": file has not been read — read the file, then retry`, independent of whether the policy or provider rejected the operation; `FS_STALE_VERSION` retains the provider's reason and appends `— re-read the file, then retry`. After the reread confirms absence, `edit` reports `FS_NOT_FOUND` instead of repeating a stale remedy, while `write` uses guarded creation. Media refusals normalize the same way and name the tool, the path, and the recovery step, e.g. `cannot read media: this deployment's ffmpeg executable "<command>" was not found; install ffmpeg or ask the operator to point the deployment at it`.
 
 -----
 
@@ -109,9 +128,13 @@ The tools are the executor; policy is an event gate. The tools inject no policy 
 
 | File | Role |
 |---|---|
-| [`src/index.ts`](src/index.ts) | Plugin entry: `Config`, tool composition, `read_image` attachments gate |
+| [`src/index.ts`](src/index.ts) | Plugin entry: `Config`, tool composition, `read_image`/`read_video` attachments gates |
 | [`src/read.ts`](src/read.ts) | `read` executor: one stat, streaming decision, window build, observation |
 | [`src/read-image.ts`](src/read-image.ts) | `read_image` executor: route and media-type gates, bounded bytes, attachment save |
+| [`src/read-video.ts`](src/read-video.ts) | `read_video` executor: route and attachment gates, ffprobe probe, frame extraction and attachment save |
+| [`src/read-audio.ts`](src/read-audio.ts) | `read_audio` executor: ffprobe probe and the optional configured transcription |
+| [`src/media.ts`](src/media.ts) | Media subprocess glue: executable resolution, probing, frame extraction, transcription, budgets |
+| [`src/media-error.ts`](src/media-error.ts) | `MediaError` and the closed codes for refusals the media tools make themselves |
 | [`src/image-error.ts`](src/image-error.ts) | `ImageInputError` and the closed codes for refusals `read_image` makes itself |
 | [`src/write.ts`](src/write.ts) | `write` executor: intent waterfall, atomic write, observation |
 | [`src/apply-patch.ts`](src/apply-patch.ts), [`apply-patch-output.ts`](src/apply-patch-output.ts) | `apply_patch` registration, strict commit values and compact diagnostics |
@@ -129,7 +152,7 @@ The tools are the executor; policy is an event gate. The tools inject no policy 
 
 ### Per-tool flow
 
-All four tools share one flow shape: resolve the path with the calling session's cwd, run the applicable gate, perform exactly one provider operation, and emit `fs/observed` only after success. `read` and `read_image` pay one `stat` for type and size routing; `write` and `edit` pay none because their guard comes from the intent slot, and provider failures surface as typed `FsError` results. The per-tool executors live in `src/read.ts`, `src/read-image.ts`, `src/write.ts`, and `src/edit.ts`.
+All six tools share one flow shape: resolve the path with the calling session's cwd, run the applicable gates, perform their provider work, and emit `fs/observed` only after success. `read`, `read_image`, `read_video`, and `read_audio` pay one `stat` for type and size routing; `write` and `edit` pay none because their guard comes from the intent slot, and provider failures surface as typed `FsError` results. The per-tool executors live in `src/read.ts`, `src/read-image.ts`, `src/read-video.ts`, `src/read-audio.ts`, `src/write.ts`, and `src/edit.ts`. After its route and attachment gates, `read_video` resolves the media executables, probes the container with ffprobe, and extracts each frame as a bounded PNG attachment through ffmpeg; `read_audio` resolves its executables, probes, and runs the configured transcriber. Every media subprocess runs under the configured timeout, grace, and capture budgets (`src/media.ts`), and each failure maps onto the closed `MediaError` codes (`src/media-error.ts`).
 
 The internal patch executor accepts a raw patch and an already resolved sandbox policy. It builds an ordered plan, preflights all operations against simulated state, then commits through `writeText`, `patchText`, `deleteFile`, or one `moveFile` call. A refused preflight operation has no simulated effect, and any refusal prevents every write. Sandbox containment is not simulated: the provider decides it at each commit, as for `write` and `edit`, so a denied operation stops the patch with the earlier operations retained. A syntax report carries the parser failure; a preflight report lists the refused operations; a commit report keeps one entry per operation with `completed`, `failed`, `unknown`, or `skipped` status and known LF text changes. Unresolved paths retain their raw patch spelling; resolved paths use provider display paths. Programming errors reject the call.
 
@@ -198,7 +221,7 @@ Prefix-stable while the registered tools, plugin scope, restrictions, and guidan
 
 #### What the model sees
 
-The model sees the generated [`read`, `read_image`, `write`, and `edit` schemas](../../../docs/tool-catalog.md#deepseek-aidsh-tool-fs), with snake_case arguments. The image tool appears only while a durable attachment store is mounted; its schema is route-independent, and the strict gate refuses at execution. Scoped tool restrictions can remove any definition for one agent.
+The model sees the generated [`read`, `read_audio`, `read_image`, `read_video`, `write`, and `edit` schemas](../../../docs/tool-catalog.md#deepseek-aidsh-tool-fs), with snake_case arguments. The image and video tools appear only while a durable attachment store is mounted (the video tool also needs the subprocess runtime), and `read_audio` only while the subprocess runtime is mounted; their schemas are route-independent, and the strict image gate refuses at execution. Scoped tool restrictions can remove any definition for one agent.
 
 #### Token effect
 
@@ -236,6 +259,34 @@ The image is billed on every later request until compaction. Each call is indepe
 
 Append-only; newly visible content follows the reusable request prefix and does not invalidate existing KV-cache entries.
 
+### Video read result
+
+#### What the model sees
+
+A successful `read_video` returns `<path><resolvedPath></path>`, `<type>video</type>`, and a `<content>` envelope naming the duration, dimensions, codec, and one timestamp per extracted frame, followed by one PNG image block per frame. Each frame is committed as a durable attachment named `<file> frame <n>.png` before the next model request, and the result is logged with its durable references.
+
+#### Token effect
+
+Every frame is billed on each later request until compaction. A call is bounded by `videoFrames`/`videoMaxFrames`, `videoFrameMaxBytes`, and `videoFrameMaxEdge`; repeated successful calls accumulate history, and content addressing deduplicates only the stored bytes, not the per-request token cost.
+
+#### KV Cache effect
+
+Append-only; newly visible content follows the reusable request prefix and does not invalidate existing KV-cache entries.
+
+### Audio read result
+
+#### What the model sees
+
+A successful `read_audio` returns `<path><resolvedPath></path>`, `<type>audio</type>`, and a `<content>` envelope naming the duration, sample rate, channels, and codec, followed by the transcript, by `transcript: (empty)` for an empty one, or by `transcript: unavailable (this deployment does not transcribe audio)` when the deployment configures no transcriber. A transcript cut at the deployment cap carries the cut note. The result is text only and logs no image block.
+
+#### Token effect
+
+The transcript is retained until compaction and bounded by `audioTranscriptMaxBytes`; a cut transcript is flagged `transcriptLossy` in the value and noted in the envelope.
+
+#### KV Cache effect
+
+Append-only; newly visible content follows the reusable request prefix and does not invalidate existing KV-cache entries.
+
 ### Write and edit results
 
 #### What the model sees
@@ -254,7 +305,7 @@ Append-only; newly visible content follows the reusable request prefix and does 
 
 #### What the model sees
 
-Failures are normalized as `Error: <message>`. This package's stable validation messages are `ToolArgsError` (`INVALID_ARGS`) messages prefixed with `invalid arguments: `: `file_path must be a non-empty string`, `limit must be less than or equal to <max>`, `old_string must be a non-empty string`, and `old_string and new_string must differ`. Its stable read messages are `cannot read "<path>": not found`, `cannot read "<path>": not a regular file`, `offset <offset> is out of range for "<path>" (<total> lines)`, `cannot read "<path>": the <ext> extension does not declare a supported image format; read_image accepts PNG/JPEG/WebP/GIF files, including extension-less files in those formats`, `cannot read "<path>": the file content is not a supported image format; read_image accepts PNG/JPEG/WebP/GIF`, `cannot read "<path>": the bytes do not decode as a supported PNG/JPEG/WebP/GIF image; the file may be truncated or corrupt`, `cannot read "<path>" as an image: model "<model>" does not declare image input; switch to an image-capable model to read images`, and the mismatch repair `cannot read "<path>": the <ext> extension declares <type>, but the bytes use a different image format; rename the file to match its actual format if it is PNG/JPEG/WebP/GIF, or convert it to one of those formats` (an extension-less mismatch reports `cannot read "<path>": the file signature claims <type>, but the bytes decode as a different image format; the file may be corrupt`). A failed 16-bit conversion reports `cannot read "<path>": the 16-bit PNG could not be converted to the normalized 8-bit sRGB form; convert it to an 8-bit PNG/JPEG/WebP and retry`. Provider and policy templates are quoted in their package READMEs. The model-facing error wrapper normalizes every `FS_NOT_OBSERVED` source to `cannot modify "<path>": file has not been read — read the file, then retry`; `FS_STALE_VERSION` keeps the provider's reason and adds `— re-read the file, then retry`. Both retain the structured error code and original cause. After that reread confirms absence, `edit` reports `FS_NOT_FOUND` instead of repeating a stale remedy, while `write` uses guarded creation.
+Failures are normalized as `Error: <message>`. This package's stable validation messages are `ToolArgsError` (`INVALID_ARGS`) messages prefixed with `invalid arguments: `: `file_path must be a non-empty string`, `limit must be less than or equal to <max>`, `old_string must be a non-empty string`, and `old_string and new_string must differ`. Its stable read messages are `cannot read "<path>": not found`, `cannot read "<path>": not a regular file`, `offset <offset> is out of range for "<path>" (<total> lines)`, `cannot read "<path>": the <ext> extension does not declare a supported image format; read_image accepts PNG/JPEG/WebP/GIF files, including extension-less files in those formats`, `cannot read "<path>": the file content is not a supported image format; read_image accepts PNG/JPEG/WebP/GIF`, `cannot read "<path>": the bytes do not decode as a supported PNG/JPEG/WebP/GIF image; the file may be truncated or corrupt`, `cannot read "<path>" as an image: model "<model>" does not declare image input; switch to an image-capable model to read images`, and the mismatch repair `cannot read "<path>": the <ext> extension declares <type>, but the bytes use a different image format; rename the file to match its actual format if it is PNG/JPEG/WebP/GIF, or convert it to one of those formats` (an extension-less mismatch reports `cannot read "<path>": the file signature claims <type>, but the bytes decode as a different image format; the file may be corrupt`). A failed 16-bit conversion reports `cannot read "<path>": the 16-bit PNG could not be converted to the normalized 8-bit sRGB form; convert it to an 8-bit PNG/JPEG/WebP and retry`. The media tools normalize their own refusals as `MediaError` with the closed codes `MEDIA_TOOL_MISSING`, `MEDIA_TIMEOUT`, `VIDEO_UNSUPPORTED_FORMAT`, `VIDEO_EXTRACT_FAILED`, `AUDIO_UNSUPPORTED_FORMAT`, and `AUDIO_TRANSCRIBE_FAILED`. Provider and policy templates are quoted in their package READMEs. The model-facing error wrapper normalizes every `FS_NOT_OBSERVED` source to `cannot modify "<path>": file has not been read — read the file, then retry`; `FS_STALE_VERSION` keeps the provider's reason and adds `— re-read the file, then retry`. Both retain the structured error code and original cause. After that reread confirms absence, `edit` reports `FS_NOT_FOUND` instead of repeating a stale remedy, while `write` uses guarded creation.
 
 #### Token effect
 
@@ -314,12 +365,15 @@ These limits define when the tool suite is a poor fit or needs special operation
 
 - **Patch commits do not roll back** — earlier successes and a published move destination remain on disk after a later failure, and an `unknown` result requires re-reading the affected files before retrying.
 - **No model-facing directory listing ships** — `ctx.fs.listDir` serves provider code such as skill discovery, while the sibling `dsh-tool-fs-search` package supplies ripgrep-backed `glob` and `grep` rather than extending the filesystem seam.
-- **`read` handles UTF-8 text files only** — images use the separate `read_image` tool; PDF, audio, and video remain deferred. A directory target is `FS_NOT_REGULAR_FILE`.
+- **`read` handles UTF-8 text files only** — images use the separate `read_image` tool, video frames `read_video`, and audio metadata and transcripts `read_audio`; PDF remains deferred. A directory target is `FS_NOT_REGULAR_FILE`.
 - **Extension-declared media type** — an extension selects the declared type and the attachment store's magic-byte validation stays authoritative; a correctly formatted image under a wrong extension is refused with the rename remedy rather than sniffed. Only a path with no extension is identified from its file signature.
 - **Object paths re-enter source admission** — `read_image` on a normalized attachment object re-admits its bytes as a new source, so a deployment whose `maxImageBytes`/`maxMessageImageBytes` sit below the normalized-image byte budget can refuse an object path that `ctx.attachments.readImage` still serves; shipped defaults keep the normalized budget (4 MiB) far under the source caps (50 MiB).
 - **Inline image preview rides the UI composition** — the tool-result card renders the image through the browser's `tool.call.images` slot, which the attachment presentation plugin fills; a UI without that plugin shows the result's envelope text instead.
 - **No attachment-region tool** — an agent may crop an image through another available tool when it has a filesystem path; a pasted or dragged image without a path cannot be re-read at higher resolution.
 - **Remote operations hold no lock across runs** — a version guard is checked on the exec host immediately before publication, but another writer on that exec host between the check and the rename is not detected, and an `apply_patch` update or move can fail `FS_STALE_VERSION` when its file changes between the load and the store. Each operation is at least one round trip, so a patch costs several per file. A file whose text or bytes do not fit the connection's message limit fails `FS_TOO_LARGE`, and `~` is not expanded.
+- **Media tooling runs on the Session's machine** — `read_video` and `read_audio` spawn ffmpeg/ffprobe and the transcriber through `ctx.subprocess` locally, so a call bound to a non-local exec host cannot probe or extract its files; the Session's machine must carry the binaries, or the deployment points `ffmpegPath`/`ffprobePath`/`audioTranscribeCommand` at them, and execution fails with `MEDIA_TOOL_MISSING` until then.
+- **Video frames ride the image channel** — `read_video` needs a durable attachment store and an image-capable routed model like `read_image`, so a text-only route cannot sample video; `read_audio` returns text and works on any route.
+- **Transcripts are deployment-configured** — `read_audio` returns metadata only until the deployment sets `audioTranscribeCommand`, and a transcript is cut at `audioTranscriptMaxBytes` with the cut noted in the envelope.
 - **No timeout surface** — `read`/`write`/`edit` take no timeout argument and declare no timeout budget; cancellation rides `exec.signal` only ([provider rationale](../README.md)).
 
 <a id="dev-note"></a>

@@ -208,7 +208,8 @@ function imageReadContent(value: ImageReadValue): ContentBlock[] {
 }
 
 /** Facts about one image read that a save-failure report names. */
-interface SaveFailureFacts {
+/** Facts about one image read that a save-failure report names. */
+export interface SaveFailureFacts {
   displayPath: string
   /** Lower-cased path extension; empty for an extension-less path. */
   extension: string
@@ -227,7 +228,15 @@ interface SaveFailureFacts {
  * @param facts - the path and media-type facts the message names.
  * @returns the error to throw from the tool body.
  */
-function saveFailure(error: unknown, attachments: AttachmentStore, facts: SaveFailureFacts): unknown {
+/**
+ * Sharpen one attachment-store save failure into an actionable report, keeping
+ * its `AttachmentError` code. Non-attachment errors pass through unchanged.
+ * @param error - the caught save failure.
+ * @param attachments - the mounted attachment store.
+ * @param facts - the read facts the report names.
+ * @returns the error to throw: the sharpened `AttachmentError`, or `error` itself.
+ */
+export function saveFailure(error: unknown, attachments: AttachmentStore, facts: SaveFailureFacts): unknown {
   if (!(error instanceof AttachmentError)) return error
   const detail = saveFailureDetail(error, attachments, facts)
   return detail === undefined

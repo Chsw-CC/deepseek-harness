@@ -30,6 +30,9 @@
       "path": "../../core/tools"
     },
     {
+      "path": "../../subprocess/subprocess"
+    },
+    {
       "path": "../../core/system-prompt"
     },
     {
