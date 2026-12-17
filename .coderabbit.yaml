@@ -1,0 +1,71 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+#
+# CodeRabbit configuration for Chsw-CC/deepseek-harness (fork of deepseek-ai/deepseek-harness).
+#
+# Shared review policy across Chsw-CC's public repositories: the review knobs
+# proven on dsh-GOkifu-compact and dsh-connect-doubao-plus are merged here so
+# every repository is reviewed the same way.
+#
+# Free tier: the review budget is the thing to spend carefully. Reviews stay on
+# behaviour-bearing source, load-bearing manifests and tests, and off generated
+# output, vendored files and lockfiles.
+#
+# Deliberately absent: auto-approval, commit-status gating, pre-merge checks.
+# Reviews are read by a human and the gate is local checks; a bot that also
+# blocked merges would be a second source of truth to keep in sync.
+language: zh-CN
+
+reviews:
+  # `chill` posts what matters inline and keeps the rest in the summary.
+  profile: chill
+
+  high_level_summary: true
+  changed_files_summary: true
+  # Sequence diagrams add tokens without being read on these diffs.
+  sequence_diagrams: false
+  collapse_walkthrough: true
+  review_status: true
+
+  # Decoration with no reader on this repository.
+  poem: false
+  in_progress_fortune: false
+  estimate_code_review_effort: false
+  suggested_labels: false
+  auto_apply_labels: false
+  suggested_reviewers: false
+
+  auto_review:
+    enabled: true
+    drafts: false
+    # One review per push.
+    auto_incremental_review: true
+    # Three iterations covers fix-and-recheck without paying for a fourth pass
+    # over a diff the reviewer has already read.
+    auto_pause_after_reviewed_commits: 3
+    ignore_title_keywords:
+      - "WIP"
+      - "DO NOT MERGE"
+      - "chore(release)"
+    base_branches:
+      - "^master$"
+
+  path_filters:
+    # Build output, caches and local worktrees.
+    - "!node_modules/**"
+    - "!lib/**"
+    - "!dist/**"
+    - "!dist-exe/**"
+    - "!pnpm-lock.yaml"
+    - "!*.tsbuildinfo"
+    - "!.pnpm-store/**"
+    - "!.cache/**"
+    - "!coverage/**"
+    - "!tmp/**"
+    - "!.worktrees/**"
+    - "!worktrees/**"
+    - "!.artifacts/**"
+    - "!.dsh-build/**"
+    - "!.dsh-report/**"
+    - "!.playwright-mcp/**"
+    - "!__pycache__/**"
+    - "!.pytest_cache/**"
